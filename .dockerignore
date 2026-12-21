@@ -1,0 +1,12 @@
+.git
+.github
+.env
+credentials.json
+token.json
+venv/
+.venv/
+__pycache__/
+*.pyc
+Images/
+tests/
+.vscode/
