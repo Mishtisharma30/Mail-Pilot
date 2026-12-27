@@ -28,7 +28,8 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 CATEGORIES = ["LinkedIn", "IEEE", "ChatGPT", "Jobs", "Promotions", "Spam", "Newsletter", "Other"]
 
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+# llama-3.3-70b-versatile was retired by Groq on 2026-08-16; override via GROQ_MODEL if this changes again.
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 MAX_EMAILS = int(os.getenv("MAX_EMAILS", "15"))
 # Pause between LLM calls to respect Groq's free-tier rate limit.
 LLM_DELAY_SECONDS = float(os.getenv("LLM_DELAY_SECONDS", "2.5"))
@@ -57,12 +58,19 @@ def get_groq_client():
 
 
 def ai_call(prompt, max_tokens=200):
+    kwargs = {}
+    if GROQ_MODEL.startswith("openai/gpt-oss"):
+        # gpt-oss models spend part of max_tokens on hidden reasoning. Keep reasoning minimal
+        # and leave headroom, otherwise short answers (e.g. a category name) come back empty.
+        kwargs["extra_body"] = {"reasoning_effort": "low"}
+        max_tokens += 300
     response = get_groq_client().chat.completions.create(
         model=GROQ_MODEL,
         messages=[{"role": "user", "content": prompt}],
         max_tokens=max_tokens,
+        **kwargs,
     )
-    return response.choices[0].message.content.strip()
+    return (response.choices[0].message.content or "").strip()
 
 
 # --- OAuth (web server flow, per-user session) -------------------------------
@@ -143,9 +151,10 @@ def login():
 
 @app.route("/oauth2callback")
 def oauth_callback():
-    if request.args.get("error") or request.args.get("state") != session.get("oauth_state"):
+    expected_state = session.get("oauth_state")
+    if request.args.get("error") or not expected_state or request.args.get("state") != expected_state:
         return redirect(url_for("index"))
-    flow = build_flow(state=session["oauth_state"])
+    flow = build_flow(state=expected_state)
     flow.code_verifier = session.get("code_verifier")
     flow.fetch_token(authorization_response=request.url)
     session.pop("oauth_state", None)
@@ -178,8 +187,7 @@ Preview: {snippet}
 Reply with ONLY the category name.""",
             max_tokens=10,
         )
-        if category not in CATEGORIES:
-            category = "Other"
+        category = next((c for c in CATEGORIES if c.lower() == category.strip(" .\n\"'").lower()), "Other")
         emails.append({"id": msg["id"], "subject": subject, "sender": sender,
                        "snippet": snippet, "category": category})
         if LLM_DELAY_SECONDS:
