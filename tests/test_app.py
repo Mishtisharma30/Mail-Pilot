@@ -120,3 +120,34 @@ def test_logout_clears_session(client):
     client.get("/logout")
     with client.session_transaction() as s:
         assert "creds" not in s
+
+
+def test_category_match_is_case_and_punctuation_tolerant(client, authed, monkeypatch):
+    _, msgs = authed
+    msgs.list.return_value.execute.return_value = {"messages": [{"id": "m1"}]}
+    monkeypatch.setattr(mailpilot, "ai_call", lambda *a, **k: " jobs. ")
+    assert client.get("/api/emails").get_json()[0]["category"] == "Jobs"
+
+
+def test_callback_without_session_state_does_not_crash(client):
+    resp = client.get("/oauth2callback")
+    assert resp.status_code == 302
+
+
+def test_ai_call_handles_gpt_oss_and_empty_content(monkeypatch):
+    calls = {}
+
+    class Resp:
+        choices = [type("C", (), {"message": type("M", (), {"content": None})()})()]
+
+    class Completions:
+        def create(self, **kw):
+            calls.update(kw)
+            return Resp()
+
+    fake = type("G", (), {"chat": type("Ch", (), {"completions": Completions()})()})()
+    monkeypatch.setattr(mailpilot, "get_groq_client", lambda: fake)
+    monkeypatch.setattr(mailpilot, "GROQ_MODEL", "openai/gpt-oss-20b")
+    assert mailpilot.ai_call("hi", max_tokens=10) == ""
+    assert calls["max_tokens"] == 310
+    assert calls["extra_body"] == {"reasoning_effort": "low"}
